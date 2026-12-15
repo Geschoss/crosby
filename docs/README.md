@@ -10,6 +10,7 @@
 | [tech-stack.md](tech-stack.md) | Только **веб** (телефон + десктоп), **бесплатный** софт, Phaser + Vite |
 | [art-and-visual.md](art-and-visual.md) | Пиксель vs фото, референсы, визуальные эксперименты, пайплайн арта |
 | [vertical-slice.md](vertical-slice.md) | Что войти в первый играбельный срез (v0 / v1) |
+| [../web/README.md](../web/README.md) | Запуск прототипа (Vite + Phaser) |
 | [discussion-log.md](discussion-log.md) | Хронология и ответы на вопросы из сессий проектирования |
 
 ## Референсы

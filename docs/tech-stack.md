@@ -42,7 +42,7 @@
 ## Структура проекта (план)
 
 ```
-local/crosby-web/          # когда создадим репозиторий/папку
+web/                       # Vite + Phaser (в этом репозитории)
   index.html
   vite.config.ts
   package.json
@@ -92,5 +92,5 @@ local/crosby-web/          # когда создадим репозиторий/
 ## Следующий шаг по технике
 
 1. Зафиксировать vertical slice — [vertical-slice.md](vertical-slice.md).
-2. Создать `local/crosby-web/` (`npm create vite@latest`, подключить Phaser).
-3. Реализовать HallScene с зонами из схемы в game-design.
+2. ~~Создать `local/crosby-web/`~~ — сделано: каталог [`web/`](../web/).
+3. Дальше: довести v0 по [vertical-slice.md](vertical-slice.md) (мини-игры и арт — v1).
