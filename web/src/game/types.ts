@@ -56,6 +56,8 @@ export type CupDraft = {
   size: CupSize | null;
   shots: ShotCount | null;
   pitcherId: number | null;
+  /** Set after explicit pour at cup station. */
+  poured: boolean;
 };
 
 export type TipOutcome = 'bad' | 'neutral' | 'good';

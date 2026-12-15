@@ -18,7 +18,10 @@ export type GameSnapshot = {
   pitchers: Pitcher[];
   taps: EspressoTap[];
   cup: CupDraft;
-  queueGuest: Order | null;
+  queuedOrders: Order[];
+  /** Guest at counter awaiting Взять / Отменить. */
+  atCounter: Order | null;
+  pickupOrders: Order[];
   activeOrderId: number | null;
   activeReceipt: Receipt | null;
   tips: number;
@@ -39,12 +42,13 @@ export class GameState {
     { id: 0, status: 'idle', brewMs: 0, shots: null, pendingOrderId: null },
     { id: 1, status: 'idle', brewMs: 0, shots: null, pendingOrderId: null },
   ];
-  private cup: CupDraft = { orderId: null, size: null, shots: null, pitcherId: null };
+  private cup: CupDraft = { orderId: null, size: null, shots: null, pitcherId: null, poured: false };
+  private atCounterId: number | null = null;
   private activeOrderId: number | null = null;
   private nextOrderId = 1;
   private tips = 0;
   private lastReview: TipOutcome | null = null;
-  private message = 'Тап по гостю у кассы → Взять заказ.';
+  private message = 'Тап «Очередь» — гость у кассы, затем Взять или Отменить.';
   private spawnMs = 4_000;
   private listeners = new Set<Listener>();
 
@@ -69,12 +73,17 @@ export class GameState {
     const activeOrder = this.activeOrderId
       ? this.orders.find((o) => o.id === this.activeOrderId && o.phase === 'at_pickup')
       : null;
+    const queuedOrders = this.orders.filter((o) => o.phase === 'queued');
+    const pickupOrders = this.orders.filter((o) => o.phase === 'at_pickup');
+    const atCounter = this.atCounterId ? this.orders.find((o) => o.id === this.atCounterId) ?? null : null;
     return {
       orders: [...this.orders],
       pitchers: this.pitchers.map((p) => ({ ...p })),
       taps: this.taps.map((t) => ({ ...t })),
       cup: { ...this.cup },
-      queueGuest: this.orders.find((o) => o.phase === 'queued') ?? null,
+      queuedOrders,
+      atCounter,
+      pickupOrders,
       activeOrderId: this.activeOrderId,
       activeReceipt: activeOrder?.receipt ?? null,
       tips: this.tips,
@@ -158,10 +167,52 @@ export class GameState {
     return null;
   }
 
+  counterTake() {
+    const guest = this.orders.find((o) => o.id === this.atCounterId && o.phase === 'queued');
+    if (!guest) {
+      this.setMessage('Сначала выбери гостя у кассы (зона «Очередь»).');
+      this.notify();
+      return;
+    }
+    const slot = this.freePickupSlot();
+    if (slot === null) {
+      this.setMessage('Нет свободного места выдачи.');
+      this.notify();
+      return;
+    }
+    guest.phase = 'at_pickup';
+    guest.pickupSlot = slot;
+    guest.waitMs = TIMINGS.guestWaitAtPickup;
+    guest.waitInitialMs = TIMINGS.guestWaitAtPickup;
+    this.activeOrderId = guest.id;
+    this.atCounterId = null;
+    this.cup = { orderId: null, size: null, shots: null, pitcherId: null, poured: false };
+    this.setMessage(`Чек #${guest.id}:\n${formatReceipt(guest.receipt)}`);
+    this.notify();
+  }
+
+  counterCancel() {
+    const guest = this.orders.find((o) => o.id === this.atCounterId && o.phase === 'queued');
+    if (!guest) {
+      this.setMessage('Некого отменять.');
+      this.notify();
+      return;
+    }
+    const id = guest.id;
+    this.orders = this.orders.filter((o) => o.id !== id);
+    this.atCounterId = this.orders.find((o) => o.phase === 'queued')?.id ?? null;
+    this.setMessage(
+      this.atCounterId
+        ? `Заказ #${id} отменён. Следующий гость у кассы — #${this.atCounterId}.`
+        : `Заказ #${id} отменён до печати чека.`,
+    );
+    this.notify();
+  }
+
   handleStation(station: StationId) {
     switch (station) {
       case 'queue':
-        this.tapQueueGuest();
+        this.tapQueue();
         break;
       case 'register':
         this.tapRegister();
@@ -197,36 +248,31 @@ export class GameState {
     this.notify();
   }
 
-  private tapQueueGuest() {
-    const guest = this.orders.find((o) => o.phase === 'queued');
-    if (!guest) {
+  private tapQueue() {
+    const queued = this.orders.filter((o) => o.phase === 'queued');
+    if (queued.length === 0) {
       this.setMessage('Очередь пуста.');
       return;
     }
-    const slot = this.freePickupSlot();
-    if (slot === null) {
-      this.setMessage('Нет свободного места выдачи — отпусти гостя или поторопись.');
-      return;
-    }
-    guest.phase = 'at_pickup';
-    guest.pickupSlot = slot;
-    guest.waitMs = TIMINGS.guestWaitAtPickup;
-    guest.waitInitialMs = TIMINGS.guestWaitAtPickup;
-    this.activeOrderId = guest.id;
-    this.cup = { orderId: null, size: null, shots: null, pitcherId: null };
-    this.setMessage(`Заказ #${guest.id} взят.\n${formatReceipt(guest.receipt)}`);
+    const idx = this.atCounterId ? queued.findIndex((o) => o.id === this.atCounterId) : -1;
+    const next = queued[(idx + 1) % queued.length]!;
+    this.atCounterId = next.id;
+    this.setMessage(
+      `Гость #${next.id} у кассы.\n${formatReceipt(next.receipt)}\nВзять или Отменить (кнопки снизу).`,
+    );
   }
 
   private tapRegister() {
-    const active = this.orders.filter((o) => o.phase === 'at_pickup');
-    if (active.length === 0) {
-      this.setMessage('Нет активных заказов на выдаче.');
+    const pickup = this.orders.filter((o) => o.phase === 'at_pickup');
+    if (pickup.length === 0) {
+      this.setMessage('На кассе нет взятых заказов — только очередь.');
       return;
     }
-    const idx = active.findIndex((o) => o.id === this.activeOrderId);
-    const next = active[(idx + 1) % active.length]!;
+    const list = pickup.map((o) => `#${o.id} → выдача ${(o.pickupSlot ?? 0) + 1}`).join(', ');
+    const idx = pickup.findIndex((o) => o.id === this.activeOrderId);
+    const next = pickup[(idx + 1) % pickup.length]!;
     this.activeOrderId = next.id;
-    this.setMessage(`Активный заказ #${next.id}.\n${formatReceipt(next.receipt)}`);
+    this.setMessage(`В работе: ${list}\n\nАктивный чек #${next.id}:\n${formatReceipt(next.receipt)}`);
   }
 
   private tapPickup(slot: 0 | 1 | 2) {
@@ -247,7 +293,7 @@ export class GameState {
     const outcome: TipOutcome = ratio >= TIPS.goodThreshold ? 'good' : 'neutral';
     this.lastReview = outcome;
     this.tips += outcome === 'good' ? 3 : outcome === 'neutral' ? 1 : 0;
-  this.setMessage(
+    this.setMessage(
       outcome === 'good'
         ? `Отлично! Щедрые чаевые. Всего: ${this.tips}`
         : `Ок, но медленно. Небольшие чаевые. Всего: ${this.tips}`,
@@ -258,7 +304,7 @@ export class GameState {
     order.phase = 'served';
     order.pickupSlot = null;
     if (this.cup.orderId === order.id) {
-      this.cup = { orderId: null, size: null, shots: null, pitcherId: null };
+      this.cup = { orderId: null, size: null, shots: null, pitcherId: null, poured: false };
     }
     this.orders = this.orders.filter((o) => o.phase !== 'served');
     if (this.activeOrderId === order.id) this.activeOrderId = null;
@@ -266,6 +312,7 @@ export class GameState {
 
   private validateCup(receipt: Receipt, orderId: number): boolean {
     if (this.cup.orderId !== orderId) return false;
+    if (!this.cup.poured) return false;
     if (this.cup.size !== receipt.cup) return false;
     if (this.cup.shots !== receipt.shots) return false;
     if (this.cup.pitcherId === null) return false;
@@ -323,6 +370,7 @@ export class GameState {
       size: this.cup.size,
       shots: tap.shots,
       pitcherId: pitcher.id,
+      poured: false,
     };
     const poured = tap.shots;
     tap.status = 'idle';
@@ -397,18 +445,23 @@ export class GameState {
   private cycleCupSize() {
     if (!this.requireActiveOrder()) return;
     const order = this.getActiveOrder()!;
-    const sizes: CupSize[] = ['S', 'M', 'L'];
-    const idx = this.cup.size ? sizes.indexOf(this.cup.size) : -1;
-    const size = sizes[(idx + 1) % sizes.length]!;
-    this.cup = { ...this.cup, orderId: order.id, size };
     const pitcher = this.pitchers.find(
       (p) => p.id === this.cup.pitcherId && p.steamed && p.orderId === order.id,
     );
-    if (pitcher && this.cup.shots !== null) {
-      this.setMessage(`Стакан ${size}. Готов к выдаче — тап по гостю на выдаче.`);
+    if (pitcher && this.cup.shots !== null && this.cup.size !== null && !this.cup.poured) {
+      this.cup = { ...this.cup, orderId: order.id, poured: true };
+      this.setMessage(`Перелив в стакан ${this.cup.size}. Отнеси на выдачу.`);
       return;
     }
-    this.setMessage(`Стакан ${size}. Дособери напиток по чеку #${order.id}.`);
+    const sizes: CupSize[] = ['S', 'M', 'L'];
+    const idx = this.cup.size ? sizes.indexOf(this.cup.size) : -1;
+    const size = sizes[(idx + 1) % sizes.length]!;
+    this.cup = { ...this.cup, orderId: order.id, size, poured: false };
+    this.setMessage(
+      pitcher && this.cup.shots !== null
+        ? `Стакан ${size}. Тап снова — перелить из питчера.`
+        : `Стакан ${size}. Дособери напиток по чеку #${order.id}.`,
+    );
   }
 
   private tapDishwasher() {
@@ -447,7 +500,7 @@ export class GameState {
 
   private discardOrder(order: Order) {
     if (this.cup.orderId === order.id) {
-      this.cup = { orderId: null, size: null, shots: null, pitcherId: null };
+      this.cup = { orderId: null, size: null, shots: null, pitcherId: null, poured: false };
     }
     for (const p of this.pitchers) {
       if (p.orderId === order.id) {

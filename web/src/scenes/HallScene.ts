@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 import { GAME_WIDTH } from '../config.ts';
-import { MILK_LABEL, ADDITIVE_LABEL, formatReceipt } from '../game/content.ts';
+import { formatReceipt } from '../game/content.ts';
 import { GameState } from '../game/GameState.ts';
 import type { Order } from '../game/types.ts';
 import { ZONES } from '../zones/layout.ts';
@@ -16,6 +16,8 @@ export class HallScene extends Phaser.Scene {
   private gameState = new GameState();
   private hudText!: Phaser.GameObjects.Text;
   private timerText!: Phaser.GameObjects.Text;
+  private btnTake!: Phaser.GameObjects.Rectangle;
+  private btnCancel!: Phaser.GameObjects.Rectangle;
   private unsubscribe = () => {};
 
   constructor() {
@@ -58,17 +60,57 @@ export class HallScene extends Phaser.Scene {
       color: '#d4c4a8',
     });
 
+    this.btnTake = this.addCounterButton(48, 760, 'Взять', 0x6d8c6d, () => {
+      this.gameState.counterTake();
+      this.redrawHud();
+    });
+    this.btnCancel = this.addCounterButton(200, 760, 'Отменить', 0x8c6d6d, () => {
+      this.gameState.counterCancel();
+      this.redrawHud();
+    });
+    this.btnTake.setVisible(false);
+    this.btnCancel.setVisible(false);
+
     this.unsubscribe = this.gameState.subscribe(() => this.redrawHud());
     this.redrawHud();
+  }
+
+  private addCounterButton(x: number, y: number, label: string, color: number, onTap: () => void) {
+    const w = 132;
+    const h = 44;
+    const rect = this.add
+      .rectangle(x + w / 2, y, w, h, color, 0.95)
+      .setStrokeStyle(1, 0xefe4d4)
+      .setInteractive({ useHandCursor: true })
+      .setDepth(20);
+    this.add
+      .text(x + w / 2, y, label, {
+        fontFamily: 'system-ui',
+        fontSize: '15px',
+        color: '#fff',
+      })
+      .setOrigin(0.5)
+      .setDepth(21);
+    rect.on('pointerdown', onTap);
+    return rect;
   }
 
   update(_time: number, delta: number) {
     this.gameState.tick(delta);
     this.redrawTimers();
+    this.updateCounterButtons();
   }
 
   shutdown() {
     this.unsubscribe();
+  }
+
+  private updateCounterButtons() {
+    const show = this.gameState.snapshot().atCounter !== null;
+    this.btnTake.setVisible(show);
+    this.btnCancel.setVisible(show);
+    this.btnTake.setActive(show);
+    this.btnCancel.setActive(show);
   }
 
   private redrawHud() {
@@ -81,15 +123,17 @@ export class HallScene extends Phaser.Scene {
       s.activeReceipt && s.activeOrderId
         ? `\n--- чек #${s.activeOrderId} ---\n${formatReceipt(s.activeReceipt)}`
         : '';
-    const guest = s.queueGuest
-      ? `\nВ очереди #${s.queueGuest.id}: ${MILK_LABEL[s.queueGuest.receipt.milk]}, ${ADDITIVE_LABEL[s.queueGuest.receipt.additive]}`
-      : '';
+    const queue =
+      s.queuedOrders.length > 0
+        ? `\nОчередь: ${s.queuedOrders.map((o) => `#${o.id}`).join(', ')}`
+        : '';
 
     this.hudText.setText(
-      `${s.message}\n\nЧаевые: ${s.tips}${s.lastReview ? ` (${s.lastReview})` : ''}\n${pitchers}\n${taps}${guest}${active}`,
+      `${s.message}\n\nЧаевые: ${s.tips}${s.lastReview ? ` (${s.lastReview})` : ''}\n${pitchers}\n${taps}${queue}${active}`,
     );
     this.redrawTimers();
     this.redrawPickupGuests(s.orders);
+    this.updateCounterButtons();
   }
 
   private redrawTimers() {

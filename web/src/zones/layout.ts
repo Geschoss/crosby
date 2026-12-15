@@ -20,7 +20,7 @@ export const ZONES: ZoneDef[] = [
   { id: 'cabinet', label: 'Шкаф', x: 220, y: 220, w: 72, h: 88, color: 0x8b7355 },
   { id: 'cups', label: 'Стаканы', x: 304, y: 220, w: 70, h: 88, color: 0x9a8f82 },
   { id: 'dishwasher', label: 'Мойка', x: 296, y: 320, w: 80, h: 72, color: 0x556677 },
-  { id: 'queue', label: 'Очередь', x: 40, y: 560, w: 120, h: 72, color: 0x8fbc8f },
+  { id: 'queue', label: 'Гость\n(касса)', x: 40, y: 560, w: 120, h: 72, color: 0x8fbc8f },
   { id: 'register', label: 'Касса', x: 168, y: 560, w: 120, h: 72, color: 0xc4a574 },
   { id: 'pickup0', label: 'Выдача 1', x: 24, y: 660, w: 105, h: 64, color: 0xa89080 },
   { id: 'pickup1', label: 'Выдача 2', x: 142, y: 660, w: 105, h: 64, color: 0xa89080 },
