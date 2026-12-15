@@ -123,13 +123,15 @@ export class HallScene extends Phaser.Scene {
       s.activeReceipt && s.activeOrderId
         ? `\n--- чек #${s.activeOrderId} ---\n${formatReceipt(s.activeReceipt)}`
         : '';
+    const progress =
+      s.activeProgress.length > 0 ? `\nСборка: ${s.activeProgress.join(' · ')}` : '';
     const queue =
       s.queuedOrders.length > 0
         ? `\nОчередь: ${s.queuedOrders.map((o) => `#${o.id}`).join(', ')}`
         : '';
 
     this.hudText.setText(
-      `${s.message}\n\nЧаевые: ${s.tips}${s.lastReview ? ` (${s.lastReview})` : ''}\n${pitchers}\n${taps}${queue}${active}`,
+      `${s.message}\n\nЧаевые: ${s.tips}${s.lastReview ? ` (${s.lastReview})` : ''}${progress}\n${pitchers}\n${taps}${queue}${active}`,
     );
     this.redrawTimers();
     this.redrawPickupGuests(s.orders);

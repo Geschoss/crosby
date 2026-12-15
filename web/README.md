@@ -13,6 +13,8 @@ npm run build    # сборка в dist/
 npm run preview  # проверка production-билда
 ```
 
+После пуша в `main` билд выкладывается на **GitHub Pages** (workflow `deploy-web.yml`; в настройках репозитория нужен источник Pages → GitHub Actions).
+
 ## Управление (v0)
 
 1. **Гость (касса)** — выбрать гостя в очереди; **Взять** / **Отменить** (до чека).
