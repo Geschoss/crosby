@@ -1,24 +1,27 @@
 import Phaser from 'phaser';
 import { GAME_WIDTH } from '../config.ts';
+import { paintHallBackground } from '../art/hallBackground.ts';
 import { formatReceipt } from '../game/content.ts';
 import { GameState } from '../game/GameState.ts';
 import type { Order } from '../game/types.ts';
+import { FrothMiniGame } from '../ui/FrothMiniGame.ts';
 import { ZONES } from '../zones/layout.ts';
 
 const HUD_STYLE: Phaser.Types.GameObjects.Text.TextStyle = {
   fontFamily: 'system-ui, sans-serif',
   fontSize: '13px',
   color: '#f4efe8',
-  wordWrap: { width: GAME_WIDTH - 32 },
+  wordWrap: { width: 168 },
 };
 
 export class HallScene extends Phaser.Scene {
   private gameState = new GameState();
   private hudText!: Phaser.GameObjects.Text;
-  private timerText!: Phaser.GameObjects.Text;
-  private btnTake!: Phaser.GameObjects.Rectangle;
-  private btnCancel!: Phaser.GameObjects.Rectangle;
-  private unsubscribe = () => {};
+  private receiptText!: Phaser.GameObjects.Text;
+  private progressText!: Phaser.GameObjects.Text;
+  private btnTake!: Phaser.GameObjects.Container;
+  private btnCancel!: Phaser.GameObjects.Container;
+  private frothGame: FrothMiniGame | null = null;
 
   constructor() {
     super('Hall');
@@ -26,11 +29,12 @@ export class HallScene extends Phaser.Scene {
 
   create() {
     this.cameras.main.setBackgroundColor('#3d3630');
+    paintHallBackground(this);
     this.add
-      .text(GAME_WIDTH / 2, 28, 'Crosby v0 — серый зал', {
+      .text(GAME_WIDTH / 2, 28, 'Crosby — прототип v1', {
         fontFamily: 'system-ui, sans-serif',
         fontSize: '16px',
-        color: '#f0e6d8',
+        color: '#3d3630',
       })
       .setOrigin(0.5, 0);
 
@@ -43,35 +47,37 @@ export class HallScene extends Phaser.Scene {
         .text(zone.x + zone.w / 2, zone.y + zone.h / 2, zone.label, {
           fontFamily: 'system-ui, sans-serif',
           fontSize: '11px',
-          color: '#1a1614',
+          color: zone.y < 400 ? '#fff' : '#1a1614',
           align: 'center',
         })
         .setOrigin(0.5);
       rect.on('pointerdown', () => {
         this.gameState.handleStation(zone.id);
-        this.redrawHud();
       });
     }
 
-    this.hudText = this.add.text(16, 400, '', HUD_STYLE).setDepth(10);
-    this.timerText = this.add.text(16, 500, '', {
+    this.add.rectangle(GAME_WIDTH / 2, 476, GAME_WIDTH - 24, 152, 0x332b25);
+    this.hudText = this.add.text(22, 407, '', HUD_STYLE);
+    this.receiptText = this.add.text(201, 407, '', HUD_STYLE);
+    this.progressText = this.add.text(16, 796, '', {
       ...HUD_STYLE,
-      fontSize: '12px',
-      color: '#d4c4a8',
+      color: '#332b25',
+      wordWrap: { width: GAME_WIDTH - 32 },
     });
 
     this.btnTake = this.addCounterButton(48, 760, 'Взять', 0x6d8c6d, () => {
       this.gameState.counterTake();
-      this.redrawHud();
     });
     this.btnCancel = this.addCounterButton(200, 760, 'Отменить', 0x8c6d6d, () => {
       this.gameState.counterCancel();
-      this.redrawHud();
     });
-    this.btnTake.setVisible(false);
-    this.btnCancel.setVisible(false);
-
-    this.unsubscribe = this.gameState.subscribe(() => this.redrawHud());
+    const unsubscribe = this.gameState.subscribe(() => this.redrawHud());
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      unsubscribe();
+      this.frothGame?.destroy();
+      this.frothGame = null;
+      this.pickupLabels.clear();
+    });
     this.redrawHud();
   }
 
@@ -81,72 +87,48 @@ export class HallScene extends Phaser.Scene {
     const rect = this.add
       .rectangle(x + w / 2, y, w, h, color, 0.95)
       .setStrokeStyle(1, 0xefe4d4)
-      .setInteractive({ useHandCursor: true })
-      .setDepth(20);
-    this.add
+      .setInteractive({ useHandCursor: true });
+    const text = this.add
       .text(x + w / 2, y, label, {
         fontFamily: 'system-ui',
         fontSize: '15px',
         color: '#fff',
       })
-      .setOrigin(0.5)
-      .setDepth(21);
+      .setOrigin(0.5);
     rect.on('pointerdown', onTap);
-    return rect;
+    return this.add.container(0, 0, [rect, text]);
   }
 
   update(_time: number, delta: number) {
     this.gameState.tick(delta);
-    this.redrawTimers();
-    this.updateCounterButtons();
-  }
-
-  shutdown() {
-    this.unsubscribe();
-  }
-
-  private updateCounterButtons() {
-    const show = this.gameState.snapshot().atCounter !== null;
-    this.btnTake.setVisible(show);
-    this.btnCancel.setVisible(show);
-    this.btnTake.setActive(show);
-    this.btnCancel.setActive(show);
+    this.frothGame?.update(delta);
   }
 
   private redrawHud() {
     const s = this.gameState.snapshot();
-    const pitchers = s.pitchers
-      .map((p) => `P${p.id + 1}:${p.status}${p.milk ? `/${p.milk}` : ''}`)
-      .join('  ');
-    const taps = s.taps.map((t) => `К${t.id + 1}:${t.status}`).join('  ');
-    const active =
-      s.activeReceipt && s.activeOrderId
-        ? `\n--- чек #${s.activeOrderId} ---\n${formatReceipt(s.activeReceipt)}`
-        : '';
-    const progress =
-      s.activeProgress.length > 0 ? `\nСборка: ${s.activeProgress.join(' · ')}` : '';
-    const queue =
-      s.queuedOrders.length > 0
-        ? `\nОчередь: ${s.queuedOrders.map((o) => `#${o.id}`).join(', ')}`
-        : '';
+    const pitcherStatus = { clean: 'чист', in_use: 'занят', dirty: 'грязн.', washing: 'в мойке' };
+    const tapStatus = { idle: 'своб.', brewing: 'варит', ready: 'готов' };
+    const pitchers = s.pitchers.map((p) => `П${p.id + 1}: ${pitcherStatus[p.status]}`).join(' · ');
+    const taps = s.taps.map((t) => `К${t.id + 1}: ${tapStatus[t.status]}`).join(' · ');
+    const queue = s.queuedOrders.map((o) => `#${o.id}`).join(', ') || 'пусто';
+    const preview = s.atCounter;
+    const receipt = preview?.receipt ?? s.activeReceipt;
+    const receiptTitle = preview ? `Заказ гостя #${preview.id}` : `Чек #${s.activeOrderId}`;
+    this.receiptText.setText(receipt ? `${receiptTitle}\n${formatReceipt(receipt)}` : 'Здесь появится чек.');
+    this.hudText.setText(`${pitchers}\n${taps}\nОчередь: ${queue} · Чаевые: ${s.tips}\n\n${s.message}`);
+    this.progressText.setText(s.activeProgress.join(' · '));
+    this.redrawPickupGuests(s.pickupOrders);
+    this.btnTake.setVisible(preview !== null);
+    this.btnCancel.setVisible(preview !== null);
 
-    this.hudText.setText(
-      `${s.message}\n\nЧаевые: ${s.tips}${s.lastReview ? ` (${s.lastReview})` : ''}${progress}\n${pitchers}\n${taps}${queue}${active}`,
-    );
-    this.redrawTimers();
-    this.redrawPickupGuests(s.orders);
-    this.updateCounterButtons();
-  }
-
-  private redrawTimers() {
-    const s = this.gameState.snapshot();
-    const lines = s.orders
-      .filter((o): o is Order & { pickupSlot: number } => o.phase === 'at_pickup' && o.pickupSlot !== null)
-      .map((o) => {
-        const sec = Math.max(0, Math.ceil(o.waitMs / 1000));
-        return `Выдача ${o.pickupSlot + 1} · #${o.id}: ${sec}s`;
+    if (s.frothSession && !this.frothGame) {
+      this.frothGame = new FrothMiniGame(this, s.frothSession.temp, (quality) => {
+        this.gameState.completeFroth(quality);
       });
-    this.timerText.setText(lines.length ? lines.join('\n') : 'Таймеры гостей появятся после «Взять» у кассы.');
+    } else if (!s.frothSession && this.frothGame) {
+      this.frothGame.destroy();
+      this.frothGame = null;
+    }
   }
 
   private pickupLabels = new Map<number, Phaser.GameObjects.Text>();
@@ -166,15 +148,15 @@ export class HallScene extends Phaser.Scene {
       let label = this.pickupLabels.get(order.pickupSlot);
       if (!label) {
         label = this.add
-          .text(zone.x + zone.w / 2, zone.y + 12, '', {
-            fontSize: '10px',
-            color: '#fff',
+          .text(zone.x + zone.w / 2, zone.y + 43, '', {
+            fontSize: '12px',
+            color: '#1a1614',
             fontFamily: 'system-ui',
           })
           .setOrigin(0.5, 0);
         this.pickupLabels.set(order.pickupSlot, label);
       }
-      label.setText(`#${order.id}`);
+      label.setText(`#${order.id} · ${Math.ceil(order.waitMs / 1000)} с`);
     }
   }
 }

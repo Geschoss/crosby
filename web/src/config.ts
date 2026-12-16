@@ -13,3 +13,6 @@ export const TIMINGS = {
 export const TIPS = {
   goodThreshold: 0.5,
 } as const;
+
+/** Min froth quality for recipe to count as matched (v1). */
+export const FROTH_MIN_QUALITY = 0.38;

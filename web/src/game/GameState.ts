@@ -1,6 +1,6 @@
-import { TIMINGS, TIPS } from '../config.ts';
+import { FROTH_MIN_QUALITY, TIMINGS, TIPS } from '../config.ts';
 import { drinkProgress, emptyCup, mismatchReasons } from './cups.ts';
-import { formatReceipt, MILK_LABEL, randomReceipt } from './content.ts';
+import { MILK_LABEL, randomReceipt } from './content.ts';
 import type {
   CupDraft,
   CupSize,
@@ -12,6 +12,7 @@ import type {
   StationId,
   TipOutcome,
   AdditiveId,
+  FrothSession,
 } from './types.ts';
 
 export type GameSnapshot = {
@@ -29,6 +30,7 @@ export type GameSnapshot = {
   lastReview: TipOutcome | null;
   message: string;
   nextOrderId: number;
+  frothSession: FrothSession | null;
 };
 
 type Listener = () => void;
@@ -36,8 +38,8 @@ type Listener = () => void;
 export class GameState {
   private orders: Order[] = [];
   private pitchers: Pitcher[] = [
-    { id: 0, status: 'clean', orderId: null, milk: null, additive: null, steamed: false, washMs: 0 },
-    { id: 1, status: 'clean', orderId: null, milk: null, additive: null, steamed: false, washMs: 0 },
+    { id: 0, status: 'clean', orderId: null, milk: null, additive: null, steamed: false, frothQuality: null, washMs: 0 },
+    { id: 1, status: 'clean', orderId: null, milk: null, additive: null, steamed: false, frothQuality: null, washMs: 0 },
   ];
   private taps: EspressoTap[] = [
     { id: 0, status: 'idle', brewMs: 0, shots: null, pendingOrderId: null },
@@ -51,6 +53,7 @@ export class GameState {
   private lastReview: TipOutcome | null = null;
   private message = 'Тап «Гость» у кассы → Взять / Отменить.';
   private spawnMs = 8_000;
+  private frothSession: FrothSession | null = null;
   private listeners = new Set<Listener>();
 
   constructor() {
@@ -84,9 +87,13 @@ export class GameState {
     this.drinksByOrder.set(orderId, { ...cup });
   }
 
+  private pitcherForCup(cup: CupDraft): Pitcher | undefined {
+    if (cup.pitcherId === null) return undefined;
+    return this.pitchers.find((x) => x.id === cup.pitcherId);
+  }
+
   private pitcherSteamedForCup(cup: CupDraft, orderId: number): boolean {
-    if (cup.pitcherId === null) return false;
-    const p = this.pitchers.find((x) => x.id === cup.pitcherId);
+    const p = this.pitcherForCup(cup);
     return Boolean(p?.steamed && p.orderId === orderId);
   }
 
@@ -98,12 +105,14 @@ export class GameState {
     const pickupOrders = this.orders.filter((o) => o.phase === 'at_pickup');
     const atCounter = this.atCounterId ? this.orders.find((o) => o.id === this.atCounterId) ?? null : null;
     const activeCup = activeOrder ? this.cupOf(activeOrder.id) : null;
+    const pitcher = activeCup ? this.pitcherForCup(activeCup) : undefined;
     const activeProgress =
       activeOrder && activeCup
         ? drinkProgress(
             activeOrder.receipt,
             activeCup,
             this.pitcherSteamedForCup(activeCup, activeOrder.id),
+            pitcher?.frothQuality ?? null,
           )
         : [];
     return {
@@ -121,7 +130,25 @@ export class GameState {
       lastReview: this.lastReview,
       message: this.message,
       nextOrderId: this.nextOrderId,
+      frothSession: this.frothSession ? { ...this.frothSession } : null,
     };
+  }
+
+  completeFroth(quality: number) {
+    const session = this.frothSession;
+    if (!session) return;
+    this.frothSession = null;
+    const pitcher = this.pitchers.find((p) => p.id === session.pitcherId && p.orderId === session.orderId);
+    if (!pitcher) return;
+    pitcher.steamed = true;
+    pitcher.frothQuality = quality;
+    const pct = Math.round(quality * 100);
+    this.setMessage(
+      quality >= FROTH_MIN_QUALITY
+        ? `#${session.orderId}: взбивание ${pct}% — можно перелить.`
+        : `#${session.orderId}: взбивание ${pct}% — попробуй ещё раз.`,
+    );
+    this.notify();
   }
 
   tick(deltaMs: number) {
@@ -146,6 +173,7 @@ export class GameState {
           p.milk = null;
           p.additive = null;
           p.steamed = false;
+          p.frothQuality = null;
           this.setMessage(`Питчер ${p.id + 1} чистый.`);
         }
       }
@@ -198,6 +226,7 @@ export class GameState {
   }
 
   counterTake() {
+    if (this.frothSession) return;
     const guest = this.orders.find((o) => o.id === this.atCounterId && o.phase === 'queued');
     if (!guest) {
       this.setMessage('Сначала выбери гостя у кассы (зона «Гость»).');
@@ -217,11 +246,12 @@ export class GameState {
     this.activeOrderId = guest.id;
     this.atCounterId = null;
     this.setCup(guest.id, emptyCup());
-    this.setMessage(`Чек #${guest.id}:\n${formatReceipt(guest.receipt)}`);
+    this.setMessage(`Заказ #${guest.id} взят. Чек справа.`);
     this.notify();
   }
 
   counterCancel() {
+    if (this.frothSession) return;
     const guest = this.orders.find((o) => o.id === this.atCounterId && o.phase === 'queued');
     if (!guest) {
       this.setMessage('Некого отменять.');
@@ -240,6 +270,7 @@ export class GameState {
   }
 
   handleStation(station: StationId) {
+    if (this.frothSession) return;
     switch (station) {
       case 'queue':
         this.tapQueue();
@@ -287,9 +318,7 @@ export class GameState {
     const idx = this.atCounterId ? queued.findIndex((o) => o.id === this.atCounterId) : -1;
     const next = queued[(idx + 1) % queued.length]!;
     this.atCounterId = next.id;
-    this.setMessage(
-      `Гость #${next.id} у кассы.\n${formatReceipt(next.receipt)}\nВзять или Отменить.`,
-    );
+    this.setMessage(`Гость #${next.id} у кассы. Взять заказ или отменить?`);
   }
 
   private tapRegister() {
@@ -302,7 +331,7 @@ export class GameState {
     const idx = pickup.findIndex((o) => o.id === this.activeOrderId);
     const next = pickup[(idx + 1) % pickup.length]!;
     this.activeOrderId = next.id;
-    this.setMessage(`В работе: ${list}\n\nАктивный #${next.id}:\n${formatReceipt(next.receipt)}`);
+    this.setMessage(`В работе: ${list}. Выбран #${next.id}.`);
   }
 
   private tapPickup(slot: 0 | 1 | 2) {
@@ -314,17 +343,13 @@ export class GameState {
     this.activeOrderId = order.id;
     const cup = this.cupOf(order.id);
     const steamed = this.pitcherSteamedForCup(cup, order.id);
-    const ok = this.validateCup(order.receipt, order.id, cup, steamed);
-    if (!ok) {
+    const pitcher = this.pitcherForCup(cup);
+    const why = mismatchReasons(order.receipt, order.id, cup, steamed, pitcher?.frothQuality ?? null);
+    if (pitcher && pitcher.milk !== order.receipt.milk) why.push('молоко');
+    if (pitcher && pitcher.additive !== order.receipt.additive) why.push('добавка');
+    if (why.length > 0) {
       this.lastReview = 'bad';
-      const why = mismatchReasons(order.receipt, order.id, cup, steamed);
-      const milkOk = this.pitchers.find((p) => p.id === cup.pitcherId);
-      const extra: string[] = [];
-      if (milkOk && milkOk.milk !== order.receipt.milk) extra.push('молоко');
-      if (milkOk && milkOk.additive !== order.receipt.additive) extra.push('добавка');
-      this.setMessage(
-        `Заказ #${order.id}: не сошлось (${[...why, ...extra].join(', ') || 'рецепт'}).`,
-      );
+      this.setMessage(`Заказ #${order.id}: не сошлось (${why.join(', ')}).`);
       this.discardOrder(order);
       return;
     }
@@ -348,20 +373,6 @@ export class GameState {
       const remaining = this.orders.find((o) => o.phase === 'at_pickup');
       this.activeOrderId = remaining?.id ?? null;
     }
-  }
-
-  private validateCup(receipt: Receipt, orderId: number, cup: CupDraft, steamed: boolean): boolean {
-    if (cup.orderId !== orderId) return false;
-    if (!cup.poured) return false;
-    if (cup.size !== receipt.cup) return false;
-    if (cup.shots !== receipt.shots) return false;
-    if (cup.pitcherId === null) return false;
-    const p = this.pitchers.find((x) => x.id === cup.pitcherId);
-    if (!p || p.orderId !== orderId) return false;
-    if (p.milk !== receipt.milk) return false;
-    if (p.additive !== receipt.additive) return false;
-    if (!steamed) return false;
-    return true;
   }
 
   private tapMachine(tapId: 0 | 1) {
@@ -470,19 +481,23 @@ export class GameState {
 
   private tapFrother() {
     if (!this.requireActiveOrder()) return;
-    const orderId = this.activeOrderId!;
+    const order = this.getActiveOrder()!;
+    const orderId = order.id;
+    const cup = this.cupOf(orderId);
+    if (cup.poured) {
+      this.setMessage('Напиток уже в стакане — взбить заново нельзя.');
+      return;
+    }
     const pitcher = this.pitchers.find((p) => p.status === 'in_use' && p.orderId === orderId);
     if (!pitcher) {
       this.setMessage('Капучинатор: нет питчера для активного заказа.');
       return;
     }
-    const cup = this.cupOf(orderId);
     if (cup.pitcherId !== pitcher.id || cup.shots === null) {
       this.setMessage('Сначала влей эспрессо в этот питчер с кофемашины.');
       return;
     }
-    pitcher.steamed = true;
-    this.setMessage(`#${orderId}: взбито. Стаканы → размер → перелив.`);
+    this.frothSession = { orderId, pitcherId: pitcher.id, temp: order.receipt.temp };
   }
 
   private cycleCupSize() {
@@ -490,8 +505,12 @@ export class GameState {
     const order = this.getActiveOrder()!;
     const orderId = order.id;
     const cup = this.cupOf(orderId);
+    if (cup.poured) {
+      this.setMessage(`#${orderId}: напиток уже в стакане. Отнеси на выдачу.`);
+      return;
+    }
     const pitcher = this.pitchers.find((p) => p.id === cup.pitcherId && p.steamed && p.orderId === orderId);
-    if (pitcher && cup.shots !== null && cup.size !== null && !cup.poured) {
+    if (pitcher && cup.shots !== null && cup.size !== null) {
       this.setCup(orderId, { ...cup, orderId, poured: true });
       this.setMessage(`#${orderId}: перелито в ${cup.size}. Выдача сл.${(order.pickupSlot ?? 0) + 1}.`);
       return;
@@ -531,6 +550,7 @@ export class GameState {
       p.milk = null;
       p.additive = null;
       p.steamed = false;
+      p.frothQuality = null;
     }
   }
 
@@ -541,6 +561,7 @@ export class GameState {
   }
 
   private discardOrder(order: Order) {
+    if (this.frothSession?.orderId === order.id) this.frothSession = null;
     this.drinksByOrder.delete(order.id);
     for (const p of this.pitchers) {
       if (p.orderId === order.id) {
@@ -549,6 +570,7 @@ export class GameState {
         p.milk = null;
         p.additive = null;
         p.steamed = false;
+        p.frothQuality = null;
       }
     }
     for (const t of this.taps) {

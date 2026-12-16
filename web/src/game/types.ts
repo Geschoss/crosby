@@ -37,7 +37,15 @@ export type Pitcher = {
   milk: MilkId | null;
   additive: AdditiveId | null;
   steamed: boolean;
+  /** 0–1 after froth mini-game; null if not steamed yet. */
+  frothQuality: number | null;
   washMs: number;
+};
+
+export type FrothSession = {
+  orderId: number;
+  pitcherId: number;
+  temp: TempId;
 };
 
 export type TapStatus = 'idle' | 'brewing' | 'ready';
